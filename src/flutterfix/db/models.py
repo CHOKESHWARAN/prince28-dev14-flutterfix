@@ -3,6 +3,7 @@
 from datetime import date, datetime
 from typing import Any
 
+from pgvector.sqlalchemy import Vector
 from sqlalchemy import (
     CheckConstraint,
     Date,
@@ -70,6 +71,12 @@ class Document(Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
     )
+    chunks: Mapped[list["Chunk"]] = relationship(
+        "Chunk",
+        back_populates="document",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+    )
 
     @property
     def license(self) -> str | None:
@@ -100,6 +107,7 @@ class Page(Base):
     headings: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
 
     document: Mapped["Document"] = relationship("Document", back_populates="pages")
+    chunks: Mapped[list["Chunk"]] = relationship("Chunk", back_populates="page")
 
     @property
     def content(self) -> str:
@@ -217,3 +225,39 @@ class IngestItem(Base):
     )
 
     job: Mapped["IngestJob"] = relationship("IngestJob", back_populates="items")
+
+
+class Chunk(Base):
+    """Document text chunk prepared for semantic vector search."""
+
+    __tablename__ = "chunks"
+    __table_args__ = (
+        UniqueConstraint("document_id", "chunk_index", name="uq_chunks_document_id_chunk_index"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    document_id: Mapped[int] = mapped_column(
+        Integer,
+        ForeignKey("documents.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    page_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("pages.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    headings: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
+    token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    embedding: Mapped[list[float] | None] = mapped_column(Vector(768), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )
+
+    document: Mapped["Document"] = relationship("Document", back_populates="chunks")
+    page: Mapped["Page | None"] = relationship("Page", back_populates="chunks")

@@ -52,6 +52,11 @@ class Settings(BaseSettings):
     ingest_job_timeout: int = 60
     ingest_max_tries: int = 3
 
+    # RAG, Chunking & Embeddings (Week 3)
+    chunk_size: int = 800
+    chunk_overlap: int = 150
+    embedding_dimensions: int = 768
+
     @model_validator(mode="after")
     def resolve_git_sha(self) -> "Settings":
         if self.render_git_commit and (not self.git_sha or self.git_sha in {"dev", "local"}):

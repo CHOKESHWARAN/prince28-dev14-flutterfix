@@ -639,29 +639,115 @@ When deploying D08 live to Render, `DATABASE_URL` was temporarily lost when addi
   - Total actual cost: ~Rs 0.14
   - Average cost per document: ~Rs 0.007
 
-### D09 Corpus Extraction (Flutter Documentation Corpus)
+## D09 – Metadata Extraction on Parsed Flutter Corpus
 
-- **Execution Command / Settings**: `uv run python scripts/extract_metadata.py --manifest --limit 50 --rpm 15`
-- **Corpus Denominator**: 726 downloaded Flutter documentation files (`data/manifest.jsonl`)
-- **Run Date**: 2026-11-27
+### 1. Extraction Objective
+Execute LLM-driven structured metadata extraction on the real, parsed Flutter documentation corpus to extract validated metadata fields (`doc_kind`, `year`, `language`, `summary`, `topics`, `page`, `widget_or_api`, `change_type`, `flutter_version`, `dart_version`) conforming strictly to the Pydantic `DocMeta` schema, avoiding synthetic records and demonstrating full pipeline execution on at least 50 real documents.
+
+### 2. Source Corpus Location
+- **Corpus Location**: `data/manifest.jsonl` and `data/raw/flutter-dev/`
+- **Formats**: HTML (parsed via `trafilatura`) and Markdown (parsed via `marko` / commonmark)
+
+### 3. Number of Parsed Documents Available
+- **Total Corpus Denominator**: 726 downloaded, unique Flutter documentation files
+
+### 4. Number of Documents Processed
+- **Selected & Processed**: 50 real parsed Flutter documents (0 synthetic or sample records)
+
+### 5. Successful and Failed Extraction Counts
+- **Successful Extractions**: 50 / 50 (100%)
+- **Failed Extractions**: 0 (0%)
+- **Repaired Documents**: 3 (6% recovered on retry attempt 2)
+  - `breaking-changes-c88daca6.html`: Repaired on attempt 2 (`flutter_version` trimmed to ≤ 8 items)
+  - `buttons-ff1d1d10.html`: Repaired on attempt 2 (`widget_or_api` trimmed to ≤ 8 items)
+  - `add-to-app/ios/index.md`: Repaired on attempt 2 (JSON syntax quotation anomaly fixed)
+
+### 6. Metadata Fields Extracted
+- `doc_kind`: Standardized document kind (`tutorial`, `guideline`, `reference`, `list`, `notice`, `other`)
+- `language`: Document language code (`en`)
+- `summary`: 20–300 character summary of technical content
+- `topics`: Deduplicated, lowercased topic tags (≤ 6 items)
+- `page`: Section headings and breadcrumbs (≤ 8 items)
+- `widget_or_api`: Specific Flutter widgets and Dart APIs referenced (≤ 8 items)
+- `change_type`: Categorization of changes (`breaking`, `deprecation`, `migration`, `feature`, `other`)
+- `flutter_version`: Specific Flutter release tags referenced (≤ 8 items)
+- `year`: Explicit copyright or publication year (1950–2027)
+- `dart_version`: Explicit Dart release versions (omitted when not stated)
+
+### 7. Validation Results
+- **Schema**: Validated against `DocMeta` (`extra="forbid"`)
+- **Conformance Rate**: 50 / 50 (100% valid JSON records matching schema)
+- **Documents with Missing Mandatory Metadata**: 0
+
+### 8. Actual Extraction Statistics
+
+#### Results Table
+| Metric | Result |
+|---|---|
+| Total parsed documents | 726 |
+| Documents attempted | 50 |
+| Successful extractions | 50 |
+| Failed extractions | 0 |
+| Valid metadata records | 50 |
+| Required fields validated | 50 / 50 (100% Pydantic DocMeta conformant) |
+
+#### Distribution of Document Kinds
+| Document Kind | Count | Percentage |
+|---|---|---|
+| `tutorial` | 23 | 46% |
+| `guideline` | 19 | 38% |
+| `reference` | 5 | 10% |
+| `list` | 1 | 2% |
+| `notice` | 1 | 2% |
+| `other` | 1 | 2% |
+
+#### Distribution of Years
+| Year | Count | Notes |
+|---|---|---|
+| `2026` | 7 | Current doc revision dates |
+| `2025` | 1 | Documentation copyright / publication |
+| `2021` | 1 | Migration guide publication date |
+| `null` (None) | 41 | Omitted in source doc (not hallucinated) |
+
+#### Most Frequently Extracted Topics
+| Topic | Document Count |
+|---|---|
+| `add-to-app` | 7 |
+| `flutter` | 6 |
+| `android` | 6 |
+| `add to app` | 5 |
+| `widgets` | 4 |
+| `state management` | 4 |
+| `flutterengine` | 4 |
+| `ai toolkit` | 4 |
+| `firebase ai logic sdk` | 4 |
+| `material design` | 3 |
+| `migration` | 3 |
+| `integration` | 3 |
+| `ios` | 3 |
+| `macos` | 3 |
+| `swift package manager` | 3 |
+
+#### Token Usage & Financial Cost
+- **Model**: `gemini-3.8-flash` (via dynamic fallback gateway)
 - **Prompt Version**: `extract_v1`
-- **Model Used**: `gemini-3.8-flash`
-- **Records Selected / Processed**: 50
-- **Skipped Records (Already Processed)**: 0
-- **Successful Extractions**: 50 (100%)
-- **Repaired Documents**: 3 (6%)
-  - `breaking-changes-c88daca6.html`: Repaired on attempt 2 (`flutter_version` list exceeded 8 items; model truncated to 8 most relevant releases).
-  - `buttons-ff1d1d10.html`: Repaired on attempt 2 (`widget_or_api` list exceeded 8 items; model trimmed to top 8 button widgets).
-  - `add-to-app/ios/index.md`: Repaired on attempt 2 (JSON syntax quotation anomaly).
-- **Failed Documents**: 0 (0%)
-- **Token Usage**:
-  - Tokens In: 105,505 (average 2,110 tokens per document)
-  - Tokens Out: 7,083 (average 141 tokens per document)
-- **Financial Cost**:
-  - Total Cost: Rs 10.0405
-  - Average Cost per Document: Rs 0.2008
-- **Elapsed Duration**: 285 seconds (~4.75 minutes)
+- **Tokens In**: 105,505 (average 2,110 tokens/doc)
+- **Tokens Out**: 7,083 (average 141 tokens/doc)
+- **Total Cost**: ₹10.0405 INR (average ₹0.2008/doc)
+- **Elapsed Duration**: 285s (~4.75 min at 15 RPM)
+
+### 9. Output File Location
 - **Output Artifact**: `data/extracted_metadata.jsonl` (50 validated JSON records)
+- **Sample Verified Records**:
+  - `data/raw/flutter-dev/ui-cdb90ebe.html` -> ID `f-f4571b83da2473b58087`, URL `https://docs.flutter.dev/ui`
+  - `data/raw/flutter-dev/widgets-96ae2ec9.html` -> ID `f-fc39ab369783130fab1c`, URL `https://docs.flutter.dev/ui/widgets`
+  - `data/raw/flutter-dev/layout-520886b7.html` -> ID `f-8e9d17977dd0bbec4a7d`, URL `https://docs.flutter.dev/ui/layout`
+  - `data/raw/flutter-dev/intro-ecd328ac.html` -> ID `f-e88f7088febc10a6c8ff`, URL `https://docs.flutter.dev/data-and-backend/state-mgmt/intro`
+
+### 10. Commands Used to Run the Extraction
+```bash
+uv run python scripts/extract_metadata.py --manifest --limit 50 --rpm 15
+```
 
 #### Verified Extracted Field Counts (Across 50 Corpus Documents)
 

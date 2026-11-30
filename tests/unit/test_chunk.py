@@ -4,12 +4,16 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from flutterfix.db.models import Page
+from flutterfix.db.models import Chunk, Page
 from flutterfix.rag.chunk import (
     ChunkData,
     chunk_document_pages,
+    chunk_fixed_window,
+    chunk_structure_aware,
     chunk_text,
+    compute_chunk_hash,
     estimate_token_count,
+    get_document_chunks,
     split_text_recursive,
     store_document_chunks,
 )
@@ -171,3 +175,91 @@ async def test_duplicate_prevention_store_document_chunks():
     # Verify that a DELETE was executed on the document_id prior to inserting new chunks
     assert session.execute.call_count >= 1
     session.commit.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_get_document_chunks_with_strategy_filter():
+    session = AsyncMock()
+    mock_scalars = MagicMock()
+    mock_scalars.all.return_value = [
+        Chunk(chunk_index=0, text="Chunk 0", strategy="structure"),
+    ]
+    session.scalars.return_value = mock_scalars
+
+    res = await get_document_chunks(session, document_id=42, strategy="structure")
+    assert len(res) == 1
+    assert res[0].strategy == "structure"
+    session.scalars.assert_awaited_once()
+
+
+def test_fixed_window_chunking():
+    text = "The Flutter framework provides declarative UI components with reactive state. " * 10
+    chunks = chunk_fixed_window(text, chunk_size=250, chunk_overlap=50)
+
+    assert len(chunks) >= 3
+    for idx, c in enumerate(chunks):
+        assert c.strategy == "fixed"
+        assert c.chunk_index == idx
+        assert len(c.text) <= 250
+        assert c.sha256 == compute_chunk_hash(c.text)
+        assert c.parent_index is not None
+
+
+def test_structure_aware_table_kept_whole():
+    table = """| Deprecated | Replacement | Since |
+|---|---|---|
+| FlatButton | TextButton | Flutter 2.0 |
+| RaisedButton | ElevatedButton | Flutter 2.0 |
+| OutlineButton | OutlinedButton | Flutter 2.0 |"""
+    text = f"# Button Migrations\n\nHere is the migration table:\n\n{table}\n\nReview carefully."
+    chunks = chunk_structure_aware(text, chunk_size=800, chunk_overlap=100)
+
+    # Table must be whole in one chunk
+    table_chunks = [c for c in chunks if table in c.text]
+    assert len(table_chunks) == 1, "Markdown table must be kept whole within a single chunk"
+    assert table_chunks[0].strategy == "structure"
+
+
+def test_structure_aware_code_block_kept_whole():
+    code = """```dart
+Widget build(BuildContext context) {
+  return ElevatedButton(
+    onPressed: () => print('clicked'),
+    child: const Text('Submit'),
+  );
+}
+```"""
+    text = f"## Widget Example\n\nBelow is the code:\n\n{code}\n\nCall this from main."
+    chunks = chunk_structure_aware(text, chunk_size=600, chunk_overlap=100)
+
+    code_chunks = [c for c in chunks if code in c.text]
+    assert len(code_chunks) == 1, "Fenced code block must be kept whole within a single chunk"
+
+
+def test_stable_hash_and_parent_chunking():
+    text = "Section content for testing stable hash calculation and parent indexes."
+    c1 = chunk_text(text, strategy="structure")[0]
+    c2 = chunk_text(text, strategy="structure")[0]
+
+    assert c1.sha256 == c2.sha256
+    assert len(c1.sha256) == 64
+    assert c1.sha256 == compute_chunk_hash(text)
+    assert c1.parent_index is not None
+
+
+def test_chunk_document_pages_with_both_strategies():
+    p = Page(page_no=3, text="Page 3 text content for testing multi-strategy dispatch.")
+    p.id = 301
+
+    struct_chunks = chunk_document_pages([p], strategy="structure")
+    fixed_chunks = chunk_document_pages([p], strategy="fixed")
+
+    assert len(struct_chunks) >= 1
+    assert struct_chunks[0].strategy == "structure"
+    assert struct_chunks[0].page_no == 3
+    assert struct_chunks[0].page_id == 301
+
+    assert len(fixed_chunks) >= 1
+    assert fixed_chunks[0].strategy == "fixed"
+    assert fixed_chunks[0].page_no == 3
+    assert fixed_chunks[0].page_id == 301

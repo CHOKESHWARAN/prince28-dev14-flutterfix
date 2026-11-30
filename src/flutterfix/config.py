@@ -53,8 +53,12 @@ class Settings(BaseSettings):
     ingest_max_tries: int = 3
 
     # RAG, Chunking & Embeddings (Week 3)
+    chunk_strategy: Literal["structure", "fixed"] = "structure"
     chunk_size: int = 800
     chunk_overlap: int = 150
+    chunk_parent_size: int = 2400
+    chunk_tokens: int = 200
+    chunk_overlap_tokens: int = 40
     embedding_dimensions: int = 768
 
     @model_validator(mode="after")

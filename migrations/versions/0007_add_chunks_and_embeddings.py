@@ -30,6 +30,9 @@ def upgrade() -> None:
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
         sa.Column("document_id", sa.Integer(), nullable=False),
         sa.Column("page_id", sa.Integer(), nullable=True),
+        sa.Column("page_no", sa.Integer(), nullable=True),
+        sa.Column("parent_id", sa.Integer(), nullable=True),
+        sa.Column("strategy", sa.String(length=32), server_default="structure", nullable=False),
         sa.Column("chunk_index", sa.Integer(), nullable=False),
         sa.Column("text", sa.Text(), nullable=False),
         sa.Column(
@@ -39,6 +42,7 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.Column("token_count", sa.Integer(), server_default="0", nullable=False),
+        sa.Column("sha256", sa.String(length=64), server_default="", nullable=False),
         sa.Column("embedding", Vector(768), nullable=True),
         sa.Column(
             "created_at",
@@ -58,18 +62,29 @@ def upgrade() -> None:
             name=op.f("fk_chunks_page_id_pages"),
             ondelete="SET NULL",
         ),
+        sa.ForeignKeyConstraint(
+            ["parent_id"],
+            ["chunks.id"],
+            name=op.f("fk_chunks_parent_id_chunks"),
+            ondelete="SET NULL",
+        ),
         sa.PrimaryKeyConstraint("id", name=op.f("pk_chunks")),
         sa.UniqueConstraint(
             "document_id",
+            "strategy",
             "chunk_index",
-            name=op.f("uq_chunks_document_id_chunk_index"),
+            name=op.f("uq_chunks_document_id_strategy_chunk_index"),
         ),
     )
     op.create_index(op.f("ix_chunks_document_id"), "chunks", ["document_id"], unique=False)
     op.create_index(op.f("ix_chunks_page_id"), "chunks", ["page_id"], unique=False)
+    op.create_index(op.f("ix_chunks_parent_id"), "chunks", ["parent_id"], unique=False)
+    op.create_index(op.f("ix_chunks_sha256"), "chunks", ["sha256"], unique=False)
 
 
 def downgrade() -> None:
+    op.drop_index(op.f("ix_chunks_sha256"), table_name="chunks")
+    op.drop_index(op.f("ix_chunks_parent_id"), table_name="chunks")
     op.drop_index(op.f("ix_chunks_page_id"), table_name="chunks")
     op.drop_index(op.f("ix_chunks_document_id"), table_name="chunks")
     op.drop_table("chunks")

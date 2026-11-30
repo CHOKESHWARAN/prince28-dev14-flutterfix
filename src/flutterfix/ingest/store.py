@@ -24,7 +24,7 @@ async def failed_paths(session: AsyncSession) -> set[str]:
     return set(await session.scalars(select(ParseFailure.path)))
 
 
-async def save_document(session: AsyncSession, record: dict, parsed: ParsedDoc) -> None:
+async def save_document(session: AsyncSession, record: dict, parsed: ParsedDoc) -> Document:
     """One manifest record + its parsed pages -> documents and pages. Clears an old failure."""
     title = parsed.title or record.get("title") or Path(record["path"]).stem
     document = Document(
@@ -47,6 +47,7 @@ async def save_document(session: AsyncSession, record: dict, parsed: ParsedDoc) 
     session.add(document)
     await session.execute(delete(ParseFailure).where(ParseFailure.path == record["path"]))
     await session.commit()  # one transaction per file: a crash never leaves half a document
+    return document
 
 
 async def save_failure(session: AsyncSession, record: dict, error: ParseError) -> None:

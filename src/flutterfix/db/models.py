@@ -232,7 +232,11 @@ class Chunk(Base):
 
     __tablename__ = "chunks"
     __table_args__ = (
-        UniqueConstraint("document_id", "chunk_index", name="uq_chunks_document_id_chunk_index"),
+        UniqueConstraint(
+            "document_id", "strategy", "chunk_index", name="uq_chunks_doc_strategy_index"
+        ),
+        Index("ix_chunks_sha256", "sha256"),
+        Index("ix_chunks_parent_id", "parent_id"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -248,10 +252,18 @@ class Chunk(Base):
         nullable=True,
         index=True,
     )
+    page_no: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    parent_id: Mapped[int | None] = mapped_column(
+        Integer,
+        ForeignKey("chunks.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+    strategy: Mapped[str] = mapped_column(String(32), server_default="structure", nullable=False)
     chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     headings: Mapped[list[str]] = mapped_column(JSONB, server_default="[]")
     token_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     embedding: Mapped[list[float] | None] = mapped_column(Vector(768), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
@@ -261,3 +273,7 @@ class Chunk(Base):
 
     document: Mapped["Document"] = relationship("Document", back_populates="chunks")
     page: Mapped["Page | None"] = relationship("Page", back_populates="chunks")
+    parent: Mapped["Chunk | None"] = relationship(
+        "Chunk", remote_side=[id], back_populates="children"
+    )
+    children: Mapped[list["Chunk"]] = relationship("Chunk", back_populates="parent")

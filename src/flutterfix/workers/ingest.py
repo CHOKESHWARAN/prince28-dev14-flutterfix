@@ -20,6 +20,7 @@ from flutterfix.llm.doc_meta import DocMeta
 from flutterfix.llm.extract import extract
 from flutterfix.llm.gateway import LLMGateway
 from flutterfix.llm.prompts import latest_prompt
+from flutterfix.rag.chunk import chunk_document_pages, store_document_chunks
 
 
 def resolve_github_raw_url(url: str, commit: str) -> str:
@@ -166,7 +167,25 @@ async def process_ingest_item(ctx: dict[str, Any], item_id: int) -> dict[str, An
                 doc.metadata_ = {**doc.metadata_, **extracted_metadata}
                 await session.commit()
 
-            # 5. Mark item done
+            # 5. Generate and persist chunks (Day 11)
+            if doc and doc.pages:
+                chunks = chunk_document_pages(
+                    doc.pages,
+                    strategy=settings.chunk_strategy,
+                    chunk_size=settings.chunk_size,
+                    chunk_overlap=settings.chunk_overlap,
+                )
+                await store_document_chunks(
+                    session, doc.id, chunks, strategy=settings.chunk_strategy
+                )
+                doc.metadata_ = {
+                    **doc.metadata_,
+                    "chunk_count": len(chunks),
+                    "chunk_strategy": settings.chunk_strategy,
+                }
+                await session.commit()
+
+            # 6. Mark item done
             item.status = "done"
             item.pages = len(parsed.pages)
             item.error = ""

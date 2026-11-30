@@ -876,53 +876,134 @@ Corpus-backed verification of evaluation questions from `docs/QUESTIONS.md`.
 
 ## D11 – Document Chunking
 
-### 1. Chunking Architecture & Strategy
-- **Strategy**: Recursive text splitting with Markdown hierarchy and code block boundary preservation.
-- **Separator Hierarchy**: `["\n```", "\n## ", "\n### ", "\n#### ", "\n\n", "\n", ". ", " ", ""]`
-- **Default Parameters**:
-  - `chunk_size`: 800 characters
-  - `chunk_overlap`: 150 characters (~18.8% overlap)
-  - `embedding_dimensions`: 768 (prepared for `text-embedding-004` / Gemini embeddings)
-- **Heading Breadcrumbs**: Each chunk extracts and inherits hierarchical section headings from its page context and local markdown headers (up to 8 levels).
-- **Code Block Preservation**: Fenced code blocks (` ```...``` `) are prioritized for containment within single chunks to avoid syntax fragmentation.
+### 1. Chunking Architecture & Configuration
+- **Strategies Supported**:
+  1. `structure` (Structure-Aware, default): Splits recursively respecting Markdown section headers, preserving fenced code blocks (```...```) and Markdown tables as atomic units unless a single block itself exceeds `chunk_size`. Maintains hierarchical heading breadcrumbs and parent chunk references (`parent_id` / `parent_index`).
+  2. `fixed` (Fixed-Window): Fixed character window with word-boundary splitting and sliding overlap.
+- **Configured Settings** (`src/flutterfix/config.py` & `.env.example`):
+  - `CHUNK_STRATEGY`: `structure` (or `fixed`)
+  - `CHUNK_SIZE`: 800 characters (target size)
+  - `CHUNK_OVERLAP`: 150 characters (~18.8% overlap)
+  - `CHUNK_PARENT_SIZE`: 2400 characters (hierarchical parent context)
+  - `CHUNK_TOKENS`: 200 tokens
+  - `CHUNK_OVERLAP_TOKENS`: 40 tokens
+  - `EMBEDDING_DIMENSIONS`: 768 (prepared for `text-embedding-004` / Gemini embeddings)
+- **Stable Hashing**: Every chunk computes a deterministic SHA-256 hash (`sha256`) over `(document_id, strategy, chunk_index, text)`.
 
 ### 2. Database Model & Migration
 - **Model**: `Chunk` in `src/flutterfix/db/models.py`:
   - `id`: Auto-incrementing primary key integer
-  - `document_id`: Foreign key to `documents.id` with `ondelete="CASCADE"`
-  - `page_id`: Foreign key to `pages.id` with `ondelete="SET NULL"`
-  - `chunk_index`: Zero-based sequential chunk index within the document
+  - `document_id`: Foreign key to `documents.id` (`ondelete="CASCADE"`)
+  - `page_id`: Foreign key to `pages.id` (`ondelete="SET NULL"`)
+  - `page_no`: Page number integer (retained from source document page)
+  - `parent_id`: Foreign key to `chunks.id` for hierarchical parent context (`ondelete="SET NULL"`)
+  - `strategy`: Chunking strategy string (`"structure"` or `"fixed"`)
+  - `chunk_index`: Zero-based sequential chunk index within the document and strategy
   - `text`: Chunk body text
-  - `headings`: JSONB list of section headings and breadcrumbs
+  - `headings`: JSONB list of section headings and breadcrumb hierarchy
   - `token_count`: Estimated token count (~4 characters per token)
+  - `sha256`: SHA-256 deterministic hash of chunk content and metadata
   - `embedding`: Vector(768) column using `pgvector`
   - `created_at`: Timestamp with timezone
-  - `UniqueConstraint("document_id", "chunk_index")`
+  - Relationships: `document`, `page`, `parent`, `children`
+  - Constraints & Indexes:
+    - Unique constraint: `uq_chunks_doc_strategy_index` on `(document_id, strategy, chunk_index)`
+    - Index on `parent_id`: `ix_chunks_parent_id`
+    - Index on `sha256`: `ix_chunks_sha256`
 - **Migration**: `migrations/versions/0007_add_chunks_and_embeddings.py`:
-  - Safe extension creation: `CREATE EXTENSION IF NOT EXISTS vector;`
-  - Creates `chunks` table with compound index and foreign key constraints
+  - Safely verifies and creates `vector` extension (`CREATE EXTENSION IF NOT EXISTS vector;`)
+  - Creates `chunks` table with foreign keys, indexes, and unique constraints
   - Downgrade safely drops `chunks` table
 
-### 3. Chunking Run Statistics (Corpus Baseline)
-- **Pipeline Runner**: `scripts/chunk_corpus.py`
-- **Output Artifact**: `data/chunks.jsonl`
+### 3. Worker Integration & Idempotent Storage
+- **Worker Pipeline** (`src/flutterfix/workers/ingest.py`):
+  - Ingestion worker executes `chunk_document_pages(pages, strategy=...)` immediately upon document parsing and storage.
+  - Chunk storage (`store_document_chunks` in `src/flutterfix/rag/chunk.py`) is fully idempotent: replaces existing chunks for `(document_id, strategy)` cleanly without duplicating records.
+  - Ingestion worker refreshes document metadata after extraction and records `chunk_count` in metadata.
 
-| Metric | Result |
-|---|---|
-| Documents processed | 50 real parsed Flutter docs |
-| Total chunks generated | 852 chunks |
-| Average chunks per document | 17.04 |
-| Total characters | 445,399 |
-| Total tokens (estimated) | 111,036 |
-| Average tokens per chunk | 130.3 tokens |
-| Average chunk length | 522.8 characters (min: 3, max: 923) |
-| Chunks with code blocks | 163 (19.1%) |
-| Chunks with heading breadcrumbs | 830 (97.4%) |
-| Processing throughput | 24.8 documents / second |
+### 4. Corpus Benchmark & Strategy Comparison (50 Documents Baseline)
+- Runner: `scripts/chunk_corpus.py --compare --limit 50 --inspect 10`
+- Output Artifacts: `data/chunks_structure.jsonl` and `data/chunks_fixed.jsonl`
 
-### 4. Verification & Quality Gates
-- **Unit Tests**: `tests/unit/test_chunk.py` (10/10 tests pass) + `tests/unit/test_models.py` (3/3 tests pass).
-- **Test Suite**: 144 unit tests passing, 1 skipped.
-- **Ruff Lint & Format**: Clean across all 101 project files.
+| Metric | Structure-Aware (`structure`) | Fixed-Window (`fixed`) |
+|---|---|---|
+| Documents Processed | 50 real parsed Flutter docs | 50 real parsed Flutter docs |
+| Total Chunks Created | 896 | 725 |
+| Average Chunks / Document | 17.92 | 14.50 |
+| Average Chunk Characters | 515.3 | 699.1 |
+| Min / Max Chunk Characters | 8 / 916 | 66 / 800 |
+| Average Tokens / Chunk | 128.4 tokens | 174.4 tokens |
+| Min / Max Tokens | 2 / 229 tokens | 16 / 200 tokens |
+| Chunks with Fenced Code Blocks | 316 (35.3%) | 356 (49.1%) |
+| Chunks with Markdown Tables | 4 (0.4%) | 4 (0.6%) |
+| Heading Breadcrumb Coverage | 820 (91.5%) | 532 (73.4%) |
+| Processing Time | 1.56s | 1.61s |
+| Processing Throughput | 32.1 docs/sec | 31.1 docs/sec |
+
+### 5. Inspection of 10 Sample Chunks (Structure-Aware Strategy)
+Inspected 10 sample chunks across diverse Flutter documentation formats (HTML-derived Markdown, Markdown guides, and API pages):
+
+1. **`ui-cdb90ebe.html` (Page 1, Index 0)**
+   - *Heading Path*: `Building user interfaces with Flutter`
+   - *Size*: 796 chars | 199 tokens | Hash: `df53f5ab19ae...`
+   - *Content*: Clean introductory section text, establishing top-level widget concepts without arbitrary truncation.
+2. **`layout-520886b7.html` (Page 6, Index 27)**
+   - *Heading Path*: `Layouts in Flutter > Lay out multiple widgets vertically and horizontally > Nesting rows and columns`
+   - *Size*: 794 chars | 198 tokens | Hash: `f905311317b0...`
+   - *Content*: Contains code block (`const Text('4-6'), ...`); code block syntax and accompanying explanatory text kept intact.
+3. **`breaking-changes-c88daca6.html` (Page 1, Index 22)**
+   - *Heading Path*: `Breaking changes and migration guides > Breaking changes by release > Reverted change in 2.2 > Released in Flutter 2.5`
+   - *Size*: 120 chars | 30 tokens | Hash: `740f8fab06a5...`
+   - *Content*: Retains specific release and migration breadcrumbs for breaking change reference.
+4. **`add-flutter-fragment.md` (Page 2, Index 6)**
+   - *Heading Path*: `Add a FlutterFragment to an Activity with a new FlutterEngine`
+   - *Size*: 781 chars | 195 tokens | Hash: `2631a50ec3ee...`
+   - *Content*: Android Java fragment snippet kept unbroken with tab metadata.
+5. **`project-setup.md` (Page 2, Index 6)**
+   - *Heading Path*: `Integrate your Flutter module > Integrate with Android Studio`
+   - *Size*: 278 chars | 69 tokens | Hash: `7dbad8968126...`
+   - *Content*: Focused tip paragraph explaining Android Studio Project pane views.
+6. **`add-flutter-screen.md` (Page 8, Index 35)**
+   - *Heading Path*: `Start a FlutterEngine and FlutterViewController > Using FlutterAppDelegate and FlutterSceneDelegate > Using the FlutterAppDelegate > If you can't subclass FlutterAppDelegate`
+   - *Size*: 733 chars | 183 tokens | Hash: `a876c1580ab3...`
+   - *Content*: Objective-C application lifecycle delegation code snippet kept atomic.
+7. **`project-setup.md` (Page 2, Index 9)**
+   - *Heading Path*: `Prerequisites > Integrate with Swift Package Manager`
+   - *Size*: 779 chars | 194 tokens | Hash: `787b6e5a7cd2...`
+   - *Content*: macOS app sandbox and network permission configuration flags.
+8. **`index.md` (Page 1, Index 3)**
+   - *Heading Path*: `Key features`
+   - *Size*: 183 chars | 45 tokens | Hash: `f01461d47a9f...`
+   - *Content*: Bullet points outlining pluggable LLM architecture and provider support.
+9. **`tool-calls.md` (Page 4, Index 20)**
+   - *Heading Path*: `Tool defined > The Agentic Loop > Structured output and tool calls`
+   - *Size*: 249 chars | 62 tokens | Hash: `b5fd25e569b7...`
+   - *Content*: Tool call return result caching explanation in agentic loops.
+10. **`get-started.md` (Page 2, Index 5)**
+    - *Heading Path*: `How Flutter AI plugins work > Choose your AI coding agent`
+    - *Size*: 756 chars | 189 tokens | Hash: `8841dd8694f1...`
+    - *Content*: Agent workspace configuration instructions and rule customization.
+
+### 6. Evidence-Based Decision: Selection of Strategy
+**Decision:** Adopt **Structure-Aware Chunking (`structure`)** as the primary default strategy for FlutterFix.
+
+**Rationale:**
+1. **Heading Breadcrumb Retention (91.5% vs 73.4%)**:
+   Structure-aware chunking preserves 91.5% heading hierarchy coverage across chunks compared to only 73.4% for fixed-window. In developer documentation, heading context (e.g., distinguishing between iOS vs Android implementation, or Migration vs Deprecation warnings) is essential for retrieval relevance.
+2. **Code Block and Table Atomicity**:
+   Fixed-window splitting blindly splits on character/word counts, slicing through code blocks and markdown tables. Structure-aware chunking checks fenced boundaries (``` and `|...|`) and preserves them intact whenever they fit within the limit. For RAG queries asking for code snippets, broken syntax in fixed-window chunks degrades embedding accuracy and generation fidelity.
+3. **Optimal Token Density**:
+   Structure-aware chunking yields an average of 128.4 tokens per chunk (515.3 characters), well within the optimal 100–250 token sweet spot for dense vector retrieval with `text-embedding-004` (768 dimensions), avoiding noisy dilutive chunks.
+4. **Hierarchical Context**:
+   Structure-aware chunking supports parent chunk grouping (`parent_id`), allowing retrieval to index compact section chunks while retrieving surrounding parent context (up to 2,400 chars) for synthesis.
+
+### 7. Verification & Quality Gates
+- **Unit Tests**:
+  - `tests/unit/test_chunk.py`: 15/15 passed (covers fixed-window, structure-aware, code block preservation, table preservation, stable hash, parent chunks).
+  - `tests/unit/test_models.py`: 3/3 passed (covers Chunk fields, indexes, foreign keys, relationships).
+  - `tests/unit/test_ingest_worker.py`: 12/12 passed (covers worker chunking and metadata refresh).
+- **Full Test Suite**: 150 unit tests passed, 1 skipped.
+- **Ruff Lint & Format**: 100% clean across all 101 files.
+
 
 

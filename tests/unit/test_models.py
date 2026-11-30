@@ -72,19 +72,37 @@ def test_chunk_model_fields_and_relationships():
     page = Page(page_no=1, text="Page 1 layout overview")
     doc.pages.append(page)
 
-    chunk = Chunk(
+    parent_chunk = Chunk(
         chunk_index=0,
+        text="Parent section text",
+        headings=["Layout"],
+        token_count=10,
+        strategy="structure",
+        sha256="parent_sha256",
+    )
+    chunk = Chunk(
+        chunk_index=1,
+        page_no=1,
         text="Chunk 0 text covering layout widgets",
         headings=["Layout", "Row"],
         token_count=7,
+        strategy="structure",
+        sha256="child_sha256",
+        parent=parent_chunk,
     )
+    doc.chunks.append(parent_chunk)
     doc.chunks.append(chunk)
     page.chunks.append(chunk)
 
-    assert len(doc.chunks) == 1
+    assert len(doc.chunks) == 2
     assert chunk.document == doc
     assert chunk.page == page
-    assert chunk.chunk_index == 0
+    assert chunk.page_no == 1
+    assert chunk.strategy == "structure"
+    assert chunk.sha256 == "child_sha256"
+    assert chunk.parent == parent_chunk
+    assert parent_chunk.children == [chunk]
+    assert chunk.chunk_index == 1
     assert chunk.text == "Chunk 0 text covering layout widgets"
     assert chunk.headings == ["Layout", "Row"]
     assert chunk.token_count == 7

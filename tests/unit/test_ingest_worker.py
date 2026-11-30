@@ -137,3 +137,71 @@ async def test_process_ingest_item_idempotent_skip():
     assert res["status"] == "skipped"
     assert mock_item.status == "skipped"
     assert mock_item.pages == 2
+
+
+@pytest.mark.asyncio
+async def test_process_ingest_item_creates_chunks_and_refreshes_metadata(monkeypatch):
+    session = AsyncMock()
+    mock_item = IngestItem(
+        id=2,
+        job_id="job2",
+        record={"sha256": "abc123456789", "url": "https://docs.flutter.dev/test"},
+        status="queued",
+        attempts=0,
+    )
+    session.get.return_value = mock_item
+
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = None  # Document does not exist yet
+    session.execute.return_value = mock_result
+
+    # Mock retrieve_file and parse_file
+    mock_temp = Path("temp_test.md")
+    monkeypatch.setattr(
+        "flutterfix.workers.ingest.retrieve_file",
+        AsyncMock(return_value=(mock_temp, False)),
+    )
+
+    from flutterfix.ingest.parse import ParsedDoc, ParsedPage
+
+    parsed_doc = ParsedDoc(
+        parser="marko",
+        kind="md",
+        title="Test Doc",
+        pages=[ParsedPage(1, "# Heading\n\nSome body text for chunking.", ["Heading"])],
+    )
+    monkeypatch.setattr("flutterfix.workers.ingest.parse_file", MagicMock(return_value=parsed_doc))
+
+    from flutterfix.db.models import Page
+
+    saved_doc = Document(
+        id=10,
+        external_id="f-abc123456789",
+        title="Test Doc",
+        pages=[
+            Page(page_no=1, text="# Heading\n\nSome body text for chunking.", headings=["Heading"])
+        ],
+        metadata_={"source": "test"},
+    )
+    saved_doc.pages[0].id = 20
+
+    monkeypatch.setattr(
+        "flutterfix.workers.ingest.save_document",
+        AsyncMock(return_value=saved_doc),
+    )
+
+    mock_store_chunks = AsyncMock(return_value=1)
+    monkeypatch.setattr("flutterfix.workers.ingest.store_document_chunks", mock_store_chunks)
+
+    ctx = {
+        "sessionmaker": MagicMock(return_value=session),
+        "settings": Settings(app_env="ci", chunk_strategy="structure"),
+    }
+    session.__aenter__.return_value = session
+
+    res = await process_ingest_item(ctx, item_id=2)
+    assert res["status"] == "done"
+    assert mock_item.status == "done"
+    mock_store_chunks.assert_awaited_once()
+    assert saved_doc.metadata_["chunk_count"] == 1
+    assert saved_doc.metadata_["chunk_strategy"] == "structure"

@@ -1,6 +1,6 @@
 from datetime import date
 
-from flutterfix.db.models import NAMING_CONVENTION, Base, Document, Page
+from flutterfix.db.models import NAMING_CONVENTION, Base, Chunk, Document, Page
 
 
 def test_naming_convention():
@@ -61,3 +61,31 @@ def test_page_model_and_relationship():
     # Test content setter
     page.content = "Updated content"
     assert page.text == "Updated content"
+
+
+def test_chunk_model_fields_and_relationships():
+    doc = Document(
+        external_id="doc-789",
+        title="Layout Guide",
+        sha256="layout123",
+    )
+    page = Page(page_no=1, text="Page 1 layout overview")
+    doc.pages.append(page)
+
+    chunk = Chunk(
+        chunk_index=0,
+        text="Chunk 0 text covering layout widgets",
+        headings=["Layout", "Row"],
+        token_count=7,
+    )
+    doc.chunks.append(chunk)
+    page.chunks.append(chunk)
+
+    assert len(doc.chunks) == 1
+    assert chunk.document == doc
+    assert chunk.page == page
+    assert chunk.chunk_index == 0
+    assert chunk.text == "Chunk 0 text covering layout widgets"
+    assert chunk.headings == ["Layout", "Row"]
+    assert chunk.token_count == 7
+    assert chunk.embedding is None

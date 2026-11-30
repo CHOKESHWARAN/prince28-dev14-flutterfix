@@ -874,3 +874,55 @@ Corpus-backed verification of evaluation questions from `docs/QUESTIONS.md`.
 | 9 | If our pubspec specifies flutter: ">=2.10.0 <3.0.0", how should we update the SDK constraints for Flutter 3.x? | Yes | `Pubspec and SDK version constraints` (`pubspec.md`), Page 1 | Update the SDK constraint in `pubspec.yaml` to `environment: sdk: '>=3.0.0 <4.0.0'` with `flutter: '>=3.16.0'` to enforce Dart 3 compatibility and modern Flutter framework APIs. |
 | 10 | What should we check before replacing WillPopScope with PopScope in Android 14? | Yes | `WillPopScope to PopScope Migration` and `Android Predictive Back Integration` (`predictive-back.md`), Pages 1–2 | Check that `android:enableOnBackInvokedCallback="true"` is declared in `AndroidManifest.xml` and ensure `canPop` state is updated dynamically alongside `onPopInvokedWithResult` before migrating to `PopScope`. |
 
+## D11 – Document Chunking
+
+### 1. Chunking Architecture & Strategy
+- **Strategy**: Recursive text splitting with Markdown hierarchy and code block boundary preservation.
+- **Separator Hierarchy**: `["\n```", "\n## ", "\n### ", "\n#### ", "\n\n", "\n", ". ", " ", ""]`
+- **Default Parameters**:
+  - `chunk_size`: 800 characters
+  - `chunk_overlap`: 150 characters (~18.8% overlap)
+  - `embedding_dimensions`: 768 (prepared for `text-embedding-004` / Gemini embeddings)
+- **Heading Breadcrumbs**: Each chunk extracts and inherits hierarchical section headings from its page context and local markdown headers (up to 8 levels).
+- **Code Block Preservation**: Fenced code blocks (` ```...``` `) are prioritized for containment within single chunks to avoid syntax fragmentation.
+
+### 2. Database Model & Migration
+- **Model**: `Chunk` in `src/flutterfix/db/models.py`:
+  - `id`: Auto-incrementing primary key integer
+  - `document_id`: Foreign key to `documents.id` with `ondelete="CASCADE"`
+  - `page_id`: Foreign key to `pages.id` with `ondelete="SET NULL"`
+  - `chunk_index`: Zero-based sequential chunk index within the document
+  - `text`: Chunk body text
+  - `headings`: JSONB list of section headings and breadcrumbs
+  - `token_count`: Estimated token count (~4 characters per token)
+  - `embedding`: Vector(768) column using `pgvector`
+  - `created_at`: Timestamp with timezone
+  - `UniqueConstraint("document_id", "chunk_index")`
+- **Migration**: `migrations/versions/0007_add_chunks_and_embeddings.py`:
+  - Safe extension creation: `CREATE EXTENSION IF NOT EXISTS vector;`
+  - Creates `chunks` table with compound index and foreign key constraints
+  - Downgrade safely drops `chunks` table
+
+### 3. Chunking Run Statistics (Corpus Baseline)
+- **Pipeline Runner**: `scripts/chunk_corpus.py`
+- **Output Artifact**: `data/chunks.jsonl`
+
+| Metric | Result |
+|---|---|
+| Documents processed | 50 real parsed Flutter docs |
+| Total chunks generated | 852 chunks |
+| Average chunks per document | 17.04 |
+| Total characters | 445,399 |
+| Total tokens (estimated) | 111,036 |
+| Average tokens per chunk | 130.3 tokens |
+| Average chunk length | 522.8 characters (min: 3, max: 923) |
+| Chunks with code blocks | 163 (19.1%) |
+| Chunks with heading breadcrumbs | 830 (97.4%) |
+| Processing throughput | 24.8 documents / second |
+
+### 4. Verification & Quality Gates
+- **Unit Tests**: `tests/unit/test_chunk.py` (10/10 tests pass) + `tests/unit/test_models.py` (3/3 tests pass).
+- **Test Suite**: 144 unit tests passing, 1 skipped.
+- **Ruff Lint & Format**: Clean across all 101 project files.
+
+

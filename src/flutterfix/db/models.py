@@ -18,7 +18,7 @@ from sqlalchemy import (
     UniqueConstraint,
     func,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, REAL
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # Predictable naming convention for database constraints and indexes
@@ -277,3 +277,23 @@ class Chunk(Base):
         "Chunk", remote_side=[id], back_populates="children"
     )
     children: Mapped[list["Chunk"]] = relationship("Chunk", back_populates="parent")
+
+
+class EmbeddingCache(Base):
+    """Persistent vector cache keyed by (sha256, model, dims)."""
+
+    __tablename__ = "embedding_cache"
+    __table_args__ = (
+        CheckConstraint("dims >= 1", name="dims_positive"),
+        Index("ix_embedding_cache_model_dims", "model", "dims"),
+    )
+
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    model: Mapped[str] = mapped_column(String(120), primary_key=True)
+    dims: Mapped[int] = mapped_column(Integer, primary_key=True)
+    vector: Mapped[list[float]] = mapped_column(ARRAY(REAL), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        nullable=False,
+    )

@@ -205,3 +205,57 @@ async def test_process_ingest_item_creates_chunks_and_refreshes_metadata(monkeyp
     mock_store_chunks.assert_awaited_once()
     assert saved_doc.metadata_["chunk_count"] == 1
     assert saved_doc.metadata_["chunk_strategy"] == "structure"
+
+
+@pytest.mark.asyncio
+async def test_process_ingest_item_embeds_and_recovers_safely(monkeypatch):
+    from flutterfix.rag.embed import EmbedStats, FakeEmbedder
+
+    session = AsyncMock()
+    mock_item = IngestItem(
+        id=3,
+        job_id="job3",
+        record={"sha256": "deadbeef1234", "url": "https://docs.flutter.dev/backfill"},
+        status="queued",
+        attempts=0,
+    )
+    session.get.return_value = mock_item
+
+    existing_doc = Document(
+        id=55,
+        external_id="f-deadbeef1234",
+        pages=[MagicMock()],
+    )
+    mock_result = MagicMock()
+    mock_result.scalar_one_or_none.return_value = existing_doc
+    session.execute.return_value = mock_result
+
+    monkeypatch.setattr(
+        "flutterfix.workers.ingest.count_chunk_embedding_stats",
+        AsyncMock(return_value={"total": 2, "embedded": 0, "missing": 2}),
+    )
+    monkeypatch.setattr(
+        "flutterfix.workers.ingest.embed_chunks",
+        AsyncMock(return_value=EmbedStats(total_chunks=2, embedded=2, remaining=0)),
+    )
+
+    ctx = {
+        "sessionmaker": MagicMock(return_value=session),
+        "settings": Settings(app_env="ci"),
+        "embedder": FakeEmbedder(),
+    }
+    session.__aenter__.return_value = session
+
+    res = await process_ingest_item(ctx, item_id=3)
+    assert res["status"] == "skipped"
+    assert res["embeddings_repaired"] == 2
+
+    # Failure in embed_chunks must NOT turn ingestion into a permanent failure
+    monkeypatch.setattr(
+        "flutterfix.workers.ingest.embed_chunks",
+        AsyncMock(side_effect=RuntimeError("transient embedding outage")),
+    )
+    mock_item.status = "queued"
+    res2 = await process_ingest_item(ctx, item_id=3)
+    assert res2["status"] == "skipped"
+    assert "embeddings_repaired" not in res2

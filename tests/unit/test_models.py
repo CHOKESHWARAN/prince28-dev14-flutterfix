@@ -1,6 +1,6 @@
 from datetime import date
 
-from flutterfix.db.models import NAMING_CONVENTION, Base, Chunk, Document, Page
+from flutterfix.db.models import NAMING_CONVENTION, Base, Chunk, Document, EmbeddingCache, Page
 
 
 def test_naming_convention():
@@ -107,3 +107,16 @@ def test_chunk_model_fields_and_relationships():
     assert chunk.headings == ["Layout", "Row"]
     assert chunk.token_count == 7
     assert chunk.embedding is None
+
+
+def test_embedding_cache_model_composite_pk():
+    pk_cols = [col.name for col in EmbeddingCache.__table__.primary_key.columns]
+    assert pk_cols == ["sha256", "model", "dims"]
+    entry = EmbeddingCache(
+        sha256="abc123",
+        model="gemini-embedding-001",
+        dims=768,
+        vector=[0.1] * 768,
+    )
+    assert entry.dims == 768
+    assert len(entry.vector) == 768

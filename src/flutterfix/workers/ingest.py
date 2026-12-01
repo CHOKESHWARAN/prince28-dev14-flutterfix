@@ -3,6 +3,7 @@
 import asyncio
 import contextlib
 import hashlib
+import logging
 import tempfile
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import selectinload
 
 from flutterfix.config import Settings
+from flutterfix.db.chunks import count_chunk_embedding_stats
 from flutterfix.db.models import Document, IngestItem
 from flutterfix.ingest.parse import ParseError, parse_file
 from flutterfix.ingest.store import document_id, save_document
@@ -21,6 +23,9 @@ from flutterfix.llm.extract import extract
 from flutterfix.llm.gateway import LLMGateway
 from flutterfix.llm.prompts import latest_prompt
 from flutterfix.rag.chunk import chunk_document_pages, store_document_chunks
+from flutterfix.rag.embed import Embedder, embed_chunks
+
+logger = logging.getLogger("flutterfix.workers.ingest")
 
 
 def resolve_github_raw_url(url: str, commit: str) -> str:
@@ -92,10 +97,36 @@ async def retrieve_file(
     return Path(temp_path_str), True
 
 
+async def _safe_embed_document(
+    session,
+    embedder: Embedder | None,
+    settings: Settings,
+    doc_id: int,
+) -> int:
+    """Embed missing chunks for a document safely without failing document ingestion."""
+    if embedder is None:
+        return 0
+    try:
+        stats = await embed_chunks(
+            session,
+            embedder,
+            batch_size=settings.embed_batch,
+            strategy=settings.chunk_strategy,
+            document_id=doc_id,
+        )
+        return stats.embedded
+    except Exception as exc:
+        with contextlib.suppress(Exception):
+            await session.rollback()
+        logger.warning("Non-fatal embedding failure for document %s: %s", doc_id, exc)
+        return 0
+
+
 async def process_ingest_item(ctx: dict[str, Any], item_id: int) -> dict[str, Any]:
     """ARQ task: process a single ingestion item."""
     sessionmaker = ctx["sessionmaker"]
     gateway: LLMGateway | None = ctx.get("gateway")
+    embedder: Embedder | None = ctx.get("embedder")
     settings: Settings = ctx["settings"]
     http_client: httpx.AsyncClient | None = ctx.get("http_client")
     max_tries = settings.ingest_max_tries
@@ -127,11 +158,36 @@ async def process_ingest_item(ctx: dict[str, Any], item_id: int) -> dict[str, An
         )
         existing = (await session.execute(stmt)).scalar_one_or_none()
         if existing:
+            repaired_embeddings = 0
+            if embedder is not None and getattr(existing, "id", None) is not None:
+                chunk_stats = await count_chunk_embedding_stats(
+                    session, strategy=settings.chunk_strategy, document_id=existing.id
+                )
+                if chunk_stats["total"] == 0 and existing.pages:
+                    chunks = chunk_document_pages(
+                        existing.pages,
+                        strategy=settings.chunk_strategy,
+                        chunk_size=settings.chunk_size,
+                        chunk_overlap=settings.chunk_overlap,
+                    )
+                    await store_document_chunks(
+                        session, existing.id, chunks, strategy=settings.chunk_strategy
+                    )
+                repaired_embeddings = await _safe_embed_document(
+                    session, embedder, settings, existing.id
+                )
             item.status = "skipped"
             item.pages = len(existing.pages)
             item.updated_at = func.now()
             await session.commit()
-            return {"status": "skipped", "item_id": item_id, "pages": item.pages}
+            result_payload: dict[str, Any] = {
+                "status": "skipped",
+                "item_id": item_id,
+                "pages": item.pages,
+            }
+            if repaired_embeddings:
+                result_payload["embeddings_repaired"] = repaired_embeddings
+            return result_payload
 
         temp_path: Path | None = None
         try:
@@ -178,10 +234,12 @@ async def process_ingest_item(ctx: dict[str, Any], item_id: int) -> dict[str, An
                 await store_document_chunks(
                     session, doc.id, chunks, strategy=settings.chunk_strategy
                 )
+                embedded_count = await _safe_embed_document(session, embedder, settings, doc.id)
                 doc.metadata_ = {
                     **doc.metadata_,
                     "chunk_count": len(chunks),
                     "chunk_strategy": settings.chunk_strategy,
+                    "embedded_chunks": embedded_count,
                 }
                 await session.commit()
 

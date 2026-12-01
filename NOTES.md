@@ -1005,5 +1005,68 @@ Inspected 10 sample chunks across diverse Flutter documentation formats (HTML-de
 - **Full Test Suite**: 150 unit tests passed, 1 skipped.
 - **Ruff Lint & Format**: 100% clean across all 101 files.
 
+<!-- embeddings:start -->
+## D12 – Embeddings, Vector Cache, Model Comparison & Capacity Estimation
+
+### 1. Configuration & Vector Contract
+- **Embedding Model**: `gemini-embedding-001` (primary), `gemini-embedding-2` (comparison model)
+- **Embedding Dimensions**: `768` (`EMBED_DIMS=768`, preserving `chunks.embedding Vector(768)`)
+- **Endpoint**: OpenAI-compatible Gemini endpoint (`https://generativelanguage.googleapis.com/v1beta/openai/embeddings`)
+- **API Key Resolution**: `EMBED_API_KEY` with automatic fallback to `GEMINI_API_KEY` (`configured=True` in `.env`, value redacted)
+- **Batching & Pacing**: `EMBED_BATCH=16`, `EMBED_TPM=25000`, `EMBED_IPM=80` (respecting Google Free Tier's 100 items/min `embed_content_free_tier_requests` cap) + `retryDelay`/`Retry-After` jittered exponential backoff on HTTP 429 and 5xx
+- **Local Adapter**: `LocalEmbedder` (`http://localhost:11434/v1`, `nomic-embed-text`) via `httpx` with zero extra ML dependencies; requires an external local Ollama/OpenAI-compatible server to run
+- **Test Embedder**: `FakeEmbedder` providing deterministic L2-normalized vectors with no network or API key required
+
+### 2. Vector Cache Schema & Migration (Local Docker PostgreSQL `localhost:5433/app`)
+- **Model**: `EmbeddingCache` (`embedding_cache`) in `src/flutterfix/db/models.py`
+  - **Composite Primary Key**: `(sha256, model, dims)`
+  - **Columns**: `sha256 VARCHAR(64)`, `model VARCHAR(120)`, `dims INTEGER`, `vector REAL[]`, `created_at TIMESTAMPTZ`
+  - **Indexes & Constraints**: `ix_embedding_cache_model_dims`, `ck_embedding_cache_dims_positive` (`dims >= 1`)
+- **Migration**: `migrations/versions/0008_add_embedding_cache.py` (revises `0007_add_chunks`, reversible `downgrade()`)
+  - Applied `0001`→`0008_add_embedding_cache (head)` to disposable local `pgvector/pgvector:pg17` container (`localhost:5433/app`)
+  - Verified `\d chunks` (`embedding vector(768)`) and `\d embedding_cache` (`pk_embedding_cache (sha256, model, dims)`)
+  - Production Neon migrations remain untouched per safety rules
+
+### 3. Local Corpus Population, 32-Chunk Smoke Test & Cache Verification
+- **Local Corpus Persisted (`parse_corpus.py` + `chunk_document_pages`)**:
+  - `726` documents, `5,437` pages, `30,201` structure-aware chunks (`4,478,959` total tokens)
+- **32-Chunk Gemini Smoke Test (`scripts/embed_corpus.py --limit 32`)**:
+  - First run: `32` chunks embedded, `0` cache hits, `32` cache misses, `2` API requests, `0` failed, `3.97s`
+  - Verified all `32` vectors: `768` dimensions, L2-normalized (`min_norm=1.000000`, `max_norm=1.000000`)
+  - Cache restoration rerun (after setting those 32 `Chunk.embedding` values back to `NULL`): `32` embedded, **`32` cache hits, `0` cache misses, `0` API requests**, `0.44s`
+- **Full-Corpus Run & Safe Resume Verification (`scripts/embed_corpus.py`)**:
+  - Prior to `EMBED_IPM=80` pacing fix, an initial burst triggered Google Free Tier HTTP 429 (`embed_content_free_tier_requests, limit: 100` items/min) while preserving committed batches (`128` embedded, `127` cached) and rolling back the `48` failed chunks cleanly
+  - With `EMBED_IPM=80` pacing: progressed smoothly (`0` failed batches, restoring `65+` cached hits from model comparison), reaching `544` embedded before controlled interruption, then resumed cleanly (`--limit 32`) to **`576` embedded chunks (`72,421` tokens), `29,625` remaining, `0` failed**
+  - Final local cache state: `1,051` rows (`1,051` distinct `(sha256, model, dims)` — **0 duplicates**; `756` for `gemini-embedding-001`, `295` for `gemini-embedding-2`)
+  - Full completion of all `30,201` chunks (`~4.48M` tokens) is **partially complete / rate-bounded** (~6.2 hours at Free Tier `80` items/min)
+
+### 4. Real Two-Model Retrieval Evaluation (`scripts/compare_embeddings.py --max-chunks 240 --per-doc-cap 10 --batch-size 16`)
+Evaluated on `eval/retrieval_set.jsonl` (**8** answerable questions `Q01–Q04, Q07–Q10`; **2** unanswerable `Q05, Q06`) across `240` real corpus chunks covering all `17` target documents + distractors:
+
+| Model | Dims | Hit@5 | MRR | Median Best (Ans) | Max Score (Unans) | API Reqs | Vec RAM (240 chunks) | Elapsed |
+|---|---|---|---|---|---|---|---|---|
+| `gemini-embedding-001` | 768 | **1.0000** | **1.0000** | 0.7751 | 0.7317 (`Q06`: 0.5797) | 9 | 0.70 MB | 79.30s |
+| `gemini-embedding-2` | 768 | **1.0000** | 0.9375 | 0.7901 | 0.7671 (`Q06`: 0.6641) | 15 | 0.70 MB | 164.09s |
+
+- **Selected Model & Rationale**: **`gemini-embedding-001` (`768` dims)** — tied on `Hit@5` (`1.0000`, `8/8`), higher `MRR` (`1.0000` vs `0.9375`, where `gemini-embedding-2` ranked `Q01` at `#2`), stronger unanswerable margin on `Q06` (`0.5797` vs `0.6641`), and lower list pricing (`$0.15`/1M tokens vs `~$0.20`/1M).
+
+### 5. Capacity Estimation (`scripts/vector_capacity.py --full-pages 2500`)
+- **Measured on Actual Local Corpus** (all 726 downloaded files, `structure` strategy):
+  - `726` files (`18.40 MB` raw), `5,437` parsed pages, `30,201` chunks (`5.55` chunks/page avg), `4,478,959` chunk tokens (`148.3` tokens/chunk avg)
+- **Projected for 2,500 Pages** (`$0.15`/1M tokens, `Rs 95.00`/USD, `float32`):
+  - `13,887` chunks, `2,059,511` API tokens, `$0.3089 USD / Rs 29.35 INR` one-time embed cost
+  - Vector RAM: `13.56 MB` (`256` dims) | `40.68 MB` (`768` dims) | `162.74 MB` (`3072` dims)
+  - Est. PostgreSQL total: `56.92 MB` (`256` dims) | `151.85 MB` (`768` dims) | `579.04 MB` (`3072` dims)
+
+### 6. Worker Integration & Tests
+- **Worker Integration** (`src/flutterfix/workers/main.py`, `src/flutterfix/workers/ingest.py`): `ctx["embedder"]` initialized on startup; non-fatal chunk embedding + `skipped`-path missing-chunk/missing-embedding repair verified in `tests/unit/test_ingest_worker.py`.
+- **Verification**:
+  - `uv run poe lint`: **PASS**
+  - `uv run poe test`: **164 passed, 0 failed, 1 skipped** (`test_database_connection` skipped against unreachable Neon in sandbox)
+  - `tests/integration/test_embed_cache.py`: **1 passed** against local PostgreSQL 17 + pgvector
+  - Full `uv run poe test-integration`: `10` passed (including `test_embed_cache.py`, `test_migrations_created_expected_tables`, `test_alembic_downgrade_and_upgrade_cycle`, `test_llm_calls.py`, `test_parse_store.py`), `4` pre-existing D03/D09/D10 integration tests failed (`load_db` static `AsyncSessionLocal` binding, `test_extract_store` `sha256=None`, `test_ingest_job` 3-tuple `dict()`)
+  - **Known Limitations**: Full `30,201`-chunk Gemini embedding & second zero-API full run bounded by Free Tier `100` items/min (`~6.2h` full run); live Ollama `LocalEmbedder` not tested (no local Ollama server); production Neon untouched.
+<!-- embeddings:end -->
+
 
 

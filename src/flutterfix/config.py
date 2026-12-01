@@ -4,7 +4,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -59,12 +59,30 @@ class Settings(BaseSettings):
     chunk_parent_size: int = 2400
     chunk_tokens: int = 200
     chunk_overlap_tokens: int = 40
-    embedding_dimensions: int = 768
+    embedding_dimensions: int = Field(default=768, ge=1, le=3072)
+
+    # D12 Embeddings & Vector Cache
+    embed_model: str = "gemini-embedding-001"
+    embed_compare_model: str = "gemini-embedding-2"
+    embed_dims: int = Field(default=768, ge=1, le=3072)
+    embed_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    embed_api_key: str = ""
+    embed_batch: int = Field(default=16, ge=1, le=256)
+    embed_tpm: int = Field(default=25000, ge=1)
+    embed_ipm: int = Field(default=80, ge=0)
+    local_embed_base_url: str = "http://localhost:11434/v1"
+    local_embed_model: str = "nomic-embed-text"
 
     @model_validator(mode="after")
     def resolve_git_sha(self) -> "Settings":
         if self.render_git_commit and (not self.git_sha or self.git_sha in {"dev", "local"}):
             self.git_sha = self.render_git_commit
+        if not self.embed_api_key and self.gemini_api_key:
+            self.embed_api_key = self.gemini_api_key
+        if self.embed_dims == 768 and self.embedding_dimensions != 768:
+            self.embed_dims = self.embedding_dimensions
+        else:
+            self.embedding_dimensions = self.embed_dims
         return self
 
     def validate_database_config(self) -> None:
